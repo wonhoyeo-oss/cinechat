@@ -16,6 +16,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 API = os.getenv("API_URL", "http://localhost:8000")
+MAX_SEATS_PER_BOOKING = 8   # 한 번에 예매 가능한 최대 좌석 수 (backend 와 동일)
 services_max_wait = 4   # 한 번에 대기 신청 가능한 최대 좌석 수 (backend MAX_WAITLIST_SEATS 와 동일)
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -226,8 +227,9 @@ def api(method: str, path: str, **kw):
             detail = r.json().get("detail")
         except Exception:
             detail = r.text
-        if isinstance(detail, list):  # pydantic 검증 오류
-            detail = " / ".join(d.get("msg", "") for d in detail)
+        if isinstance(detail, list):  # pydantic 검증 오류 → 사용자용 한국어 메시지
+            detail = "입력값을 확인해 주세요. (한 번에 최대 8석까지 예매할 수 있어요)" \
+                if any("seats" in str(d.get("loc", "")) for d in detail) else "입력값을 확인해 주세요."
         return None, detail
     return r.json(), None
 
@@ -323,11 +325,14 @@ with st.sidebar:
                 st.caption("① 링크를 눌러 텔레그램에서 **시작**을 누르고 ② 돌아와서 **연결 확인**을 눌러 주세요.")
                 if st.button("연결 링크 만들기", key="tg-link", use_container_width=True):
                     link, err = api("POST", "/api/telegram/link")
-                    ss.tg_link = (link or {}).get("url")
+                    ss.tg_link = link
                     if err:
                         st.error(err)
                 if ss.get("tg_link"):
-                    st.link_button("📲 텔레그램에서 열기", ss.tg_link, use_container_width=True)
+                    st.link_button("📲 텔레그램에서 열기", ss.tg_link["url"], use_container_width=True)
+                    st.info(f"이미 봇과 대화한 적이 있으면 **시작** 버튼이 안 보일 수 있어요. "
+                            f"그때는 텔레그램 @{ss.tg_link.get('bot', '')} 대화창에 아래 숫자를 보내 주세요.")
+                    st.code(ss.tg_link["code"], language=None)
                     if st.button("연결 확인", key="tg-confirm", use_container_width=True):
                         res, err = api("POST", "/api/telegram/confirm")
                         if err:
@@ -541,8 +546,11 @@ with book_col:
                     is_sel = code in ss.selected
                     if cols[c].button("✕" if is_taken else str(c), key=f"seat-{sid}-{code}", disabled=is_taken,
                                       type="primary" if is_sel else "secondary", use_container_width=True):
-                        ss.selected.symmetric_difference_update({code})
-                        st.rerun()
+                        if not is_sel and len(ss.selected) >= MAX_SEATS_PER_BOOKING:
+                            st.toast(f"한 번에 최대 {MAX_SEATS_PER_BOOKING}석까지 예매할 수 있어요.", icon="⚠️")
+                        else:
+                            ss.selected.symmetric_difference_update({code})
+                            st.rerun()
 
             # ⏳ 취소표 대기 신청: 매진이거나 남은 좌석이 4석 미만일 때 표시
             if seatmap["remaining"] < services_max_wait:
@@ -572,11 +580,13 @@ with book_col:
             total = scr["price"] * len(sel)
             st.divider()
             m1, m2, m3 = st.container(key="summary").columns(3)
-            m1.metric("선택 좌석", ", ".join(sel) if sel else "-")
+            m1.metric("선택 좌석", f"{len(sel)}석" if sel else "-")
+            if sel:
+                st.caption("선택한 좌석: " + ", ".join(sel))
             m2.metric("결제 금액", won(total))
             m3.metric("내 포인트", f"{ss.user['points']:,}P" if ss.user else "로그인 필요")
             pay = st.button(f"💳 {won(total)} 포인트로 결제하기", type="primary", use_container_width=True,
-                            disabled=not sel or not ss.user)
+                            disabled=not sel or not ss.user or len(sel) > MAX_SEATS_PER_BOOKING)
             if not ss.user:
                 st.caption("결제하려면 로그인이 필요해요. (모바일은 왼쪽 위 **»** 메뉴에서 로그인)")
             if pay:
