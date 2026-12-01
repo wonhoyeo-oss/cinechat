@@ -63,9 +63,12 @@ def create_link(conn, user_id: int) -> dict:
     name = bot_username()
     if not name:
         raise RuntimeError("텔레그램 봇에 연결할 수 없습니다. 봇 토큰을 확인해 주세요.")
-    code = secrets.token_urlsafe(9)
-    conn.execute("UPDATE users SET telegram_link_code=? WHERE id=?", (code, user_id))
-    return {"url": f"https://t.me/{name}?start={code}", "code": code}
+    row = conn.execute("SELECT telegram_link_code FROM users WHERE id=?", (user_id,)).fetchone()
+    code = row["telegram_link_code"] if row and row["telegram_link_code"] else None
+    if not code:  # 버튼을 여러 번 눌러도 같은 코드를 유지해야 앞서 보낸 메시지와 맞는다
+        code = f"{secrets.randbelow(900000) + 100000}"  # 6자리 숫자: 직접 입력하기 쉽게
+        conn.execute("UPDATE users SET telegram_link_code=? WHERE id=?", (code, user_id))
+    return {"url": f"https://t.me/{name}?start={code}", "code": code, "bot": name}
 
 
 def confirm_link(conn, user_id: int) -> bool:
@@ -76,7 +79,10 @@ def confirm_link(conn, user_id: int) -> bool:
     code = row["telegram_link_code"]
     for upd in reversed(_api("getUpdates", limit=100, allowed_updates=["message"])):
         msg = upd.get("message") or {}
-        if msg.get("text", "").strip() == f"/start {code}":
+        # '/start 123456'(링크) 또는 봇에게 직접 보낸 '123456' 모두 인정한다.
+        # 이미 대화한 적이 있는 봇은 링크를 눌러도 코드 없이 '/start'만 보내는 경우가 있기 때문
+        words = msg.get("text", "").replace("/start", " ").split()
+        if code in words:
             chat_id = str(msg["chat"]["id"])
             conn.execute("UPDATE users SET telegram_chat_id=?, telegram_link_code=NULL WHERE id=?", (chat_id, user_id))
             try:
